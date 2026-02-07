@@ -1,0 +1,173 @@
+//+------------------------------------------------------------------+
+//|                                                BotCriptoSinAPI.mq5 |
+//|                        Copyright 2026, MetaQuotes Software Corp. |
+//|                                             https://www.mql5.com |
+//+------------------------------------------------------------------+
+#property copyright "Copyright 2026, MetaQuotes Software Corp."
+#property link      "https://www.mql5.com"
+#property version   "1.00"
+#property strict
+
+// --- CONFIGURACIÓN ESPECÍFICA PARA CRIPTOMONEDAS ---
+input string ACTIVO_CRIPTO = "BTCUSD";    // Par de criptomoneda (verifica en tu broker)
+input ENUM_TIMEFRAMES MARCO_TIEMPO = PERIOD_H1; // Marco temporal (más largo para reducir ruido)
+input double MAX_RIESGO = 0.01;           // 1% de riesgo (menor por mayor volatilidad)
+input double TP_PCT = 0.02;               // 2% Take Profit
+input double SL_PCT = 0.015;              // 1.5% Stop Loss
+input int PERIODO_RSI = 14;               // Período del RSI
+input int PERIODO_BOLLINGER = 20;         // Período de Bandas de Bollinger
+
+//+------------------------------------------------------------------+
+//| Inicialización del bot                                           |
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   // Verificar si el par de cripto está disponible
+   if(!SymbolSelect(ACTIVO_CRIPTO, true))
+   {
+      Print("Par ", ACTIVO_CRIPTO, " no disponible en tu broker");
+      return(INIT_FAILED);
+   }
+   
+   // Verificar propiedades del par
+   Print("Propiedades de ", ACTIVO_CRIPTO, ":");
+   Print("Punto mínimo: ", SymbolInfoDouble(ACTIVO_CRIPTO, SYMBOL_POINT));
+   Print("Lote mínimo: ", SymbolInfoDouble(ACTIVO_CRIPTO, SYMBOL_VOLUME_MIN));
+   
+   Print("Bot de criptomonedas iniciado - Monitoreando ", ACTIVO_CRIPTO);
+   return(INIT_SUCCEEDED);
+}
+
+//+------------------------------------------------------------------+
+//| Cierre del bot                                                   |
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+{
+   Print("Bot detenido");
+}
+
+//+------------------------------------------------------------------+
+//| Bucle principal: se ejecuta en cada tick o vela nueva            |
+//+------------------------------------------------------------------+
+void OnTick()
+{
+   // Obtener velas del par de cripto
+   MqlRates rates[];
+   int cantidad_velas = CopyRates(ACTIVO_CRIPTO, MARCO_TIEMPO, 0, 100, rates);
+   if(cantidad_velas < PERIODO_BOLLINGER + 1)
+   {
+      Print("No hay suficientes velas para el análisis");
+      return;
+   }
+   
+   // Indicadores optimizados para criptomonedas
+   double rsi = iRSI(ACTIVO_CRIPTO, MARCO_TIEMPO, PERIODO_RSI, PRICE_CLOSE, 0);
+   double banda_superior = iBands(ACTIVO_CRIPTO, MARCO_TIEMPO, PERIODO_BOLLINGER, 2.0, 0, MODE_SMA, PRICE_CLOSE, MODE_UPPER, 0);
+   double banda_inferior = iBands(ACTIVO_CRIPTO, MARCO_TIEMPO, PERIODO_BOLLINGER, 2.0, 0, MODE_SMA, PRICE_CLOSE, MODE_LOWER, 0);
+   double precio_actual = SymbolInfoDouble(ACTIVO_CRIPTO, SYMBOL_BID);
+   
+   string señal = "";
+   
+   // Lógica de señales adaptada a criptomonedas
+   // Compra: precio toca banda inferior + RSI < 30 (sobreventa)
+   if(precio_actual <= banda_inferior && rsi < 30) señal = "COMPRA";
+   // Venta: precio toca banda superior + RSI > 70 (sobrec compra)
+   if(precio_actual >= banda_superior && rsi > 70) señal = "VENTA";
+   
+   // Ejecutar orden solo si no hay posiciones abiertas
+   if(señal != "" && !HayPosicionesAbiertas())
+   {
+      EjecutarOrdenCripto(señal, precio_actual);
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Verificar posiciones abiertas en la criptomoneda                 |
+//+------------------------------------------------------------------+
+bool HayPosicionesAbiertas()
+{
+   for(int i = 0; i < OrdersTotal(); i++)
+   {
+      if(OrderSelect(i, SELECT_BY_POS, MODE_TRADES))
+      {
+         if(OrderSymbol() == ACTIVO_CRIPTO)
+         {
+            Print("Ya hay una posición abierta en ", ACTIVO_CRIPTO);
+            return true;
+         }
+      }
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| Ejecutar orden para criptomonedas                                |
+//+------------------------------------------------------------------+
+void EjecutarOrdenCripto(string tipo, double precio)
+{
+   double sl = 0.0, tp = 0.0;
+   ENUM_ORDER_TYPE tipo_orden;
+   
+   if(tipo == "COMPRA")
+   {
+      tipo_orden = ORDER_TYPE_BUY;
+      sl = precio * (1 - SL_PCT);
+      tp = precio * (1 + TP_PCT);
+   }
+   else if(tipo == "VENTA")
+   {
+      tipo_orden = ORDER_TYPE_SELL;
+      sl = precio * (1 + SL_PCT);
+      tp = precio * (1 - TP_PCT);
+   }
+   else return;
+   
+   // Calcular lote (adaptado a tamaños pequeños de criptomonedas)
+   double lote = CalcularLoteCripto(precio, sl);
+   
+   // Enviar orden
+   MqlTradeRequest solicitud = {0};
+   MqlTradeResult resultado = {0};
+   
+   solicitud.action = TRADE_ACTION_DEAL;
+   solicitud.symbol = ACTIVO_CRIPTO;
+   solicitud.volume = lote;
+   solicitud.type = tipo_orden;
+   solicitud.price = (tipo == "COMPRA") ? SymbolInfoDouble(ACTIVO_CRIPTO, SYMBOL_ASK) : SymbolInfoDouble(ACTIVO_CRIPTO, SYMBOL_BID);
+   solicitud.sl = sl;
+   solicitud.tp = tp;
+   solicitud.deviation = 50; // Mayor desviación por volatilidad
+   solicitud.magic = 54321; // Identificador único para criptomonedas
+   solicitud.type_time = ORDER_TIME_GTC;
+   solicitud.type_filling = ORDER_FILLING_FOK;
+   
+   if(!OrderSend(solicitud, resultado))
+   {
+      Print("Error en orden ", tipo, ": ", resultado.comment, " (Código: ", GetLastError(), ")");
+   }
+   else
+   {
+      Print("Orden ", tipo, " ejecutada - Lote: ", lote, " | Precio: ", precio);
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Calcular lote para criptomonedas                                 |
+//+------------------------------------------------------------------+
+double CalcularLoteCripto(double precio, double sl)
+{
+   double saldo = AccountInfoDouble(ACCOUNT_BALANCE);
+   double riesgo_total = saldo * MAX_RIESGO;
+   double diferencia_puntos = fabs(precio - sl) / SymbolInfoDouble(ACTIVO_CRIPTO, SYMBOL_POINT);
+   double valor_punto = SymbolInfoDouble(ACTIVO_CRIPTO, SYMBOL_TRADE_TICK_VALUE);
+   
+   double lote = riesgo_total / (diferencia_puntos * valor_punto);
+   lote = NormalizeDouble(lote, SymbolInfoInteger(ACTIVO_CRIPTO, SYMBOL_VOLUME_DIGITS));
+   
+   // Ajustar a límites del broker (criptomonedas suelen tener lotes muy pequeños, ej: 0.001 BTC)
+   lote = MathMax(lote, SymbolInfoDouble(ACTIVO_CRIPTO, SYMBOL_VOLUME_MIN));
+   lote = MathMin(lote, SymbolInfoDouble(ACTIVO_CRIPTO, SYMBOL_VOLUME_MAX));
+   
+   return lote;
+}
+//+------------------------------------------------------------------+
